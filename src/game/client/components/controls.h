@@ -79,5 +79,17 @@ private:
 	static void ConKeyInputCounter(IConsole::IResult *pResult, void *pUserData);
 	static void ConKeyInputSet(IConsole::IResult *pResult, void *pUserData);
 	static void ConKeyInputNextPrevWeapon(IConsole::IResult *pResult, void *pUserData);
+
+	// Gores mode: hold to hammer, release to return to previous weapon
+	static void ConKeyGoresFire(IConsole::IResult *pResult, void *pUserData);
+	void GoresSetFire(int Dummy, bool Down);
+	void GoresFinish(int Dummy);
+	void GoresUpdate(int Dummy);
+
+	bool m_aGoresActive[NUM_DUMMIES];
+	bool m_aGoresHeld[NUM_DUMMIES];
+	bool m_aGoresFired[NUM_DUMMIES];
+	int m_aGoresPrevWeapon[NUM_DUMMIES];
+	int64_t m_aGoresPressTime[NUM_DUMMIES];
 };
 #endif

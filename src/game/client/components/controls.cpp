@@ -29,6 +29,11 @@ CControls::CControls()
 	std::fill(std::begin(m_aHasMousePosOnAction), std::end(m_aHasMousePosOnAction), false);
 	std::fill(std::begin(m_aTargetPos), std::end(m_aTargetPos), vec2(0.0f, 0.0f));
 	std::fill(std::begin(m_aMouseInputType), std::end(m_aMouseInputType), EMouseInputType::ABSOLUTE);
+	std::fill(std::begin(m_aGoresActive), std::end(m_aGoresActive), false);
+	std::fill(std::begin(m_aGoresHeld), std::end(m_aGoresHeld), false);
+	std::fill(std::begin(m_aGoresFired), std::end(m_aGoresFired), false);
+	std::fill(std::begin(m_aGoresPrevWeapon), std::end(m_aGoresPrevWeapon), 0);
+	std::fill(std::begin(m_aGoresPressTime), std::end(m_aGoresPressTime), (int64_t)0);
 }
 
 void CControls::OnReset()
@@ -50,6 +55,11 @@ void CControls::ResetInput(int Dummy)
 		m_aLastData[Dummy].m_Fire++;
 	m_aLastData[Dummy].m_Fire &= INPUT_STATE_MASK;
 	m_aLastData[Dummy].m_Jump = 0;
+	if(m_aGoresActive[Dummy] && m_aGoresPrevWeapon[Dummy] != 0)
+		m_aLastData[Dummy].m_WantedWeapon = m_aGoresPrevWeapon[Dummy];
+	m_aGoresActive[Dummy] = false;
+	m_aGoresHeld[Dummy] = false;
+	m_aGoresFired[Dummy] = false;
 	m_aInputData[Dummy] = m_aLastData[Dummy];
 
 	m_aInputDirectionLeft[Dummy] = 0;
@@ -140,6 +150,93 @@ void CControls::ConKeyInputNextPrevWeapon(IConsole::IResult *pResult, void *pUse
 	pSet->m_pControls->m_aInputData[g_Config.m_ClDummy].m_WantedWeapon = 0;
 }
 
+void CControls::GoresSetFire(int Dummy, bool Down)
+{
+	int &Fire = m_aInputData[Dummy].m_Fire;
+	if((Fire & 1) == (Down ? 1 : 0))
+		return;
+	if(Down)
+		CaptureSubTickAimPos(Dummy);
+	Fire++;
+	Fire &= INPUT_STATE_MASK;
+}
+
+void CControls::GoresFinish(int Dummy)
+{
+	GoresSetFire(Dummy, false);
+	if(m_aGoresPrevWeapon[Dummy] != 0)
+		m_aInputData[Dummy].m_WantedWeapon = m_aGoresPrevWeapon[Dummy];
+	m_aGoresActive[Dummy] = false;
+	m_aGoresFired[Dummy] = false;
+}
+
+void CControls::GoresUpdate(int Dummy)
+{
+	if(!m_aGoresActive[Dummy])
+		return;
+
+	if(m_aGoresFired[Dummy])
+	{
+		if(!m_aGoresHeld[Dummy])
+			GoresFinish(Dummy);
+		return;
+	}
+
+	const CNetObj_Character *pChar = GameClient()->m_Snap.m_pLocalCharacter;
+	const bool HaveHammer = pChar && pChar->m_Weapon == WEAPON_HAMMER;
+	const bool TimedOut = time_get() > m_aGoresPressTime[Dummy] + time_freq() * 3 / 10;
+	if(HaveHammer || TimedOut)
+	{
+		GoresSetFire(Dummy, true);
+		m_aGoresFired[Dummy] = true;
+	}
+}
+
+void CControls::ConKeyGoresFire(IConsole::IResult *pResult, void *pUserData)
+{
+	CControls *pControls = (CControls *)pUserData;
+	const int Dummy = g_Config.m_ClDummy;
+
+	if(pResult->GetInteger(0) == 0)
+	{
+		pControls->m_aGoresHeld[Dummy] = false;
+		if(pControls->m_aGoresActive[Dummy] && pControls->m_aGoresFired[Dummy])
+			pControls->GoresFinish(Dummy);
+		return;
+	}
+
+	if((pControls->GameClient()->m_GameInfo.m_BugDDRaceInput && pControls->GameClient()->m_Snap.m_SpecInfo.m_Active) || pControls->GameClient()->m_Spectator.IsActive())
+		return;
+	if(pControls->m_aGoresActive[Dummy])
+		return;
+
+	const CNetObj_Character *pChar = pControls->GameClient()->m_Snap.m_pLocalCharacter;
+	const int Weapon = pChar ? pChar->m_Weapon : -1;
+
+	pControls->m_aGoresActive[Dummy] = true;
+	pControls->m_aGoresHeld[Dummy] = true;
+	pControls->m_aGoresFired[Dummy] = false;
+	pControls->m_aGoresPressTime[Dummy] = time_get();
+
+	if(Weapon == WEAPON_NINJA)
+	{
+		pControls->m_aGoresPrevWeapon[Dummy] = 0;
+		pControls->GoresSetFire(Dummy, true);
+		pControls->m_aGoresFired[Dummy] = true;
+	}
+	else if(Weapon == WEAPON_HAMMER)
+	{
+		pControls->m_aGoresPrevWeapon[Dummy] = WEAPON_GUN + 1;
+		pControls->GoresSetFire(Dummy, true);
+		pControls->m_aGoresFired[Dummy] = true;
+	}
+	else
+	{
+		pControls->m_aGoresPrevWeapon[Dummy] = Weapon >= 0 ? Weapon + 1 : WEAPON_GUN + 1;
+		pControls->m_aInputData[Dummy].m_WantedWeapon = WEAPON_HAMMER + 1;
+	}
+}
+
 void CControls::OnConsoleInit()
 {
 	// game commands
@@ -197,6 +294,8 @@ void CControls::OnConsoleInit()
 		static CInputSet s_Set = {this, {&m_aInputData[0].m_PrevWeapon, &m_aInputData[1].m_PrevWeapon}, 0};
 		Console()->Register("+prevweapon", "", CFGFLAG_CLIENT, ConKeyInputNextPrevWeapon, &s_Set, "Switch to previous weapon");
 	}
+
+	Console()->Register("+goresfire", "", CFGFLAG_CLIENT, ConKeyGoresFire, this, "Gores mode: hold to hammer, release to return to previous weapon");
 }
 
 void CControls::OnMessage(int Msg, void *pRawMsg)
@@ -453,6 +552,8 @@ void CControls::OnRender()
 {
 	if(Client()->State() != IClient::STATE_ONLINE && Client()->State() != IClient::STATE_DEMOPLAYBACK)
 		return;
+
+	GoresUpdate(g_Config.m_ClDummy);
 
 	if(g_Config.m_ClAutoswitchWeaponsOutOfAmmo && !GameClient()->m_GameInfo.m_UnlimitedAmmo && GameClient()->m_Snap.m_pLocalCharacter)
 	{
